@@ -1280,7 +1280,8 @@ local function stepShip(ship, dt)
     local aboard = false
     local lp = hrp and prevPivot:PointToObjectSpace(hrp.Position) or nil
     if lp then
-        if math.abs(lp.X) <= 8.3 and lp.Z >= -22.8 and lp.Z <= 18.0 and lp.Y > -4.6 and lp.Y < 8.2 then
+        -- hull footprint (cabin, lift and the whole roof, incl. a jump above the roof)
+        if math.abs(lp.X) <= 10.0 and lp.Z >= -23.5 and lp.Z <= 19.5 and lp.Y > -4.6 and lp.Y <= 15.0 then
             aboard = true
         end
     end
@@ -1453,12 +1454,10 @@ local function stepShip(ship, dt)
         applyPivot(ship, ship.pivot)
     end
 
-    -- carry a passenger who is not in a seat along with the moving ship
+    -- carry a passenger who is not in a seat along with the moving ship (move, turn, roll and bob)
     if aboard and hrp and ship.pilotHum == nil and ship.state ~= "pilot" then
-        if (ship.pivot.Position - prevPivot.Position).Magnitude > 1e-4 then
-            local delta = ship.pivot * prevPivot:Inverse()
-            hrp.CFrame = delta * hrp.CFrame
-        end
+        local delta = ship.pivot * prevPivot:Inverse()
+        hrp.CFrame = delta * hrp.CFrame
     end
 
     local canEnter = nearNow and (ship.state == "landed" or ship.state == "hover")
