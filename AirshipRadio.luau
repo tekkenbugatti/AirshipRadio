@@ -4,6 +4,7 @@
 -- front of you with its rear ramp down. Walk up the ramp and press E at the pilot seat.
 -- Pilot: W/S thrust, A/D turn, Q/E lift, P autopilot, G autopilot mode, Space to stand up.
 -- Autopilot modes: circle the map, straight line, figure 8, patrol back and forth.
+-- Stand on the lift pad in the middle of the cabin and press E to ride up to the roof.
 -- LMB with the radio recalls the ship.
 --
 local Players = game:GetService("Players")
@@ -44,6 +45,7 @@ local PILOT_YAW_RATE = 0.9
 local PILOT_MAX_SPD  = 36
 local PILOT_LIFT_SPD = 16
 local AUTO_SPEED     = 34    -- autopilot circle speed (studs/s)
+local LIFT_SPEED     = 6.5   -- elevator travel speed (studs/s)
 
 -- Ship geometry (local coords: +Z = nose, +Y = up)
 local G = {
@@ -155,8 +157,11 @@ local function buildShip()
     local hull, hull2, armor, dark, steel = COL.hull, COL.hull2, COL.armor, COL.dark, COL.steel
 
     -- ============================ EXTERIOR ============================
-    -- main roof + belly
-    P("Roof", Vector3.new(19.6, 0.8, 42), CFrame.new(0, 3.6, -2), hull2, SMOOTH, { collide = true })
+    -- main roof + belly (roof has an opening for the elevator: x -2.6..2.6, z -7.1..-1.9)
+    P("RoofL", Vector3.new(7.2, 0.8, 42), CFrame.new(-6.2, 3.6, -2), hull2, SMOOTH, { collide = true })
+    P("RoofR", Vector3.new(7.2, 0.8, 42), CFrame.new(6.2, 3.6, -2), hull2, SMOOTH, { collide = true })
+    P("RoofFront", Vector3.new(5.2, 0.8, 20.9), CFrame.new(0, 3.6, 8.55), hull2, SMOOTH, { collide = true })
+    P("RoofRear", Vector3.new(5.2, 0.8, 15.9), CFrame.new(0, 3.6, -15.05), hull2, SMOOTH, { collide = true })
     P("Belly", Vector3.new(19.0, 0.6, 42), CFrame.new(0, -5.0, -2), hull, METAL, { collide = true })
     for _, sx in ipairs({ -1, 1 }) do
         P("Skirt", Vector3.new(0.5, 1.7, 42), CFrame.new(sx * 9.65, -4.5, -2), armor, SMOOTH, {})
@@ -244,8 +249,10 @@ local function buildShip()
     end
 
     -- dorsal spine, dome, antenna
-    P("DorsalSpine", Vector3.new(3.4, 0.9, 27), CFrame.new(0, 4.3, -6), hull, SMOOTH, {})
-    P("DorsalLight", Vector3.new(0.5, 0.12, 23), CFrame.new(0, 4.8, -6), COL.cyan, NEON, {})
+    P("DorsalSpineFront", Vector3.new(3.4, 0.9, 9), CFrame.new(0, 4.3, 3), hull, SMOOTH, {})
+    P("DorsalSpineRear", Vector3.new(3.4, 0.9, 12), CFrame.new(0, 4.3, -13.5), hull, SMOOTH, {})
+    P("DorsalLightFront", Vector3.new(0.5, 0.12, 6), CFrame.new(0, 4.8, 2), COL.cyan, NEON, {})
+    P("DorsalLightRear", Vector3.new(0.5, 0.12, 9.5), CFrame.new(0, 4.8, -12.75), COL.cyan, NEON, {})
     P("DorsalFront", Vector3.new(5.6, 0.8, 6), CFrame.new(0, 4.2, 11), armor, SMOOTH, {})
     P("RadarDome", Vector3.new(1.5, 1.5, 1.5), CFrame.new(0, 4.75, 2.5), steel, SMOOTH, { shape = Enum.PartType.Ball })
     P("AntennaMast", Vector3.new(2.8, 0.16, 0.16), CFrame.new(0, 6.1, -15) * CFrame.Angles(0, 0, math.pi / 2), steel, SMOOTH, { shape = Enum.PartType.Cylinder })
@@ -317,10 +324,10 @@ local function buildShip()
     end
     P("DoorStrip", Vector3.new(6.0, 0.05, 0.4), CFrame.new(0, -3.93, -21.55), COL.amber, NEON, { transparency = 0.1 })
 
-    for _, z in ipairs({ -16, -9.5, -3, 3.5, 10, 15 }) do
+    for _, z in ipairs({ -16, -9.5, 1.5, 3.5, 10, 15 }) do
         P("CeilLight", Vector3.new(4.4, 0.12, 0.8), CFrame.new(0, 3.14, z), COL.cyanHot, NEON, {})
     end
-    for _, z in ipairs({ -19.5, -12.75, -6.25, 0.25, 6.75, 13.25 }) do
+    for _, z in ipairs({ -19.5, -12.75, -8.6, 0.25, 6.75, 13.25 }) do
         P("CeilRib", Vector3.new(17, 0.3, 0.5), CFrame.new(0, 3.05, z), COL.inTrim, SMOOTH, {})
     end
 
@@ -408,11 +415,39 @@ local function buildShip()
         end
     end
 
-    -- holo table
-    P("HoloBase", Vector3.new(0.75, 1.9, 1.9), CFrame.new(0, -3.62, -4.5) * CFrame.Angles(0, 0, math.pi / 2), dark, METAL, { shape = Enum.PartType.Cylinder, collide = true })
-    P("HoloTop", Vector3.new(0.16, 2.9, 2.9), CFrame.new(0, -3.17, -4.5) * CFrame.Angles(0, 0, math.pi / 2), COL.inTrim, SMOOTH, { shape = Enum.PartType.Cylinder, collide = true })
-    P("HoloGlow", Vector3.new(0.05, 2.4, 2.4), CFrame.new(0, -3.075, -4.5) * CFrame.Angles(0, 0, math.pi / 2), COL.cyan, NEON, { shape = Enum.PartType.Cylinder, transparency = 0.2 })
-    P("HoloCore", Vector3.new(1.0, 1.0, 1.0), CFrame.new(0, -2.4, -4.5), COL.cyanHot, NEON, { shape = Enum.PartType.Ball, transparency = 0.4 })
+    -- elevator: pad at the deck rises through the roof opening to the roof
+    local liftZ = -4.5
+    local liftDownY, liftUpY = -4.08, 3.85   -- platform center Y down / up (top at -3.91 on deck, 4.0 on roof)
+    local liftParts = {}
+    local function liftPart(name, size, offsetCF, color, mat, opts)
+        local part = P(name, size, CFrame.new(0, liftDownY, liftZ) * offsetCF, color, mat, opts)
+        liftParts[#liftParts + 1] = { part = part, offset = offsetCF }
+        return part
+    end
+    liftPart("LiftPlatform", Vector3.new(4.4, 0.3, 4.4), CFrame.new(), COL.steel, METAL, { collide = true })
+    liftPart("LiftFloor", Vector3.new(4.0, 0.02, 4.0), CFrame.new(0, 0.16, 0), COL.inTrim, SMOOTH, { collide = true })
+    for _, sx in ipairs({ -1, 1 }) do
+        liftPart("LiftEdgeX", Vector3.new(0.16, 0.06, 4.4), CFrame.new(sx * 2.12, 0.16, 0), COL.cyan, NEON, {})
+        liftPart("LiftEdgeZ", Vector3.new(4.4, 0.06, 0.16), CFrame.new(0, 0.16, sx * 2.12), COL.cyan, NEON, {})
+    end
+    -- shaft corner posts + amber rim around the roof opening
+    for _, sx in ipairs({ -1, 1 }) do
+        for _, sz in ipairs({ -1, 1 }) do
+            P("LiftPost", Vector3.new(0.2, 7.2, 0.2), CFrame.new(sx * 2.5, -0.4, liftZ + sz * 2.5), COL.inTrim, SMOOTH, {})
+        end
+    end
+    for _, sx in ipairs({ -1, 1 }) do
+        P("LiftRimX", Vector3.new(0.14, 0.08, 5.5), CFrame.new(sx * 2.68, 4.02, liftZ), COL.amber, NEON, {})
+        P("LiftRimZ", Vector3.new(5.5, 0.08, 0.14), CFrame.new(0, 4.02, liftZ + sx * 2.68), COL.amber, NEON, {})
+    end
+    local lift = {
+        parts = liftParts,
+        z = liftZ,
+        downY = liftDownY,
+        upY = liftUpY,
+        y = 0,          -- 0 = deck, 1 = roof
+        target = 0,
+    }
 
     -- cargo crates at the rear
     P("CrateL1", Vector3.new(2.8, 2.1, 2.8), CFrame.new(-6.6, -2.95, -17.8), hull2, SMOOTH, { collide = true })
@@ -470,6 +505,8 @@ local function buildShip()
         haloParts = haloParts,
         seatLight = seatLight,
         seatLit = false,
+        elevator = lift,
+        liftHint = false,
         autopilot = false,
         autoLatch = false,
         autoCenter = Vector3.new(),
@@ -516,6 +553,14 @@ local function applyPivot(ship, cf)
     local dh = cf * ship.doorHinge * CFrame.Angles(-ship.doorAngle, 0, 0)
     for _, e in ipairs(ship.doorParts) do
         e.part.CFrame = dh * e.offset
+    end
+    local lift = ship.elevator
+    if lift then
+        local ly = lift.downY + (lift.upY - lift.downY) * lift.y
+        local base = cf * CFrame.new(0, ly, lift.z)
+        for _, e in ipairs(lift.parts) do
+            e.part.CFrame = base * e.offset
+        end
     end
 end
 
@@ -1144,16 +1189,22 @@ local function stepShip(ship, dt)
     local seatPos = (ship.pivot * CFrame.new(0, -2.1, 13.6)).Position
     local nearNow = (hum ~= nil and hrp ~= nil and hum.Health > 0 and (hrp.Position - seatPos).Magnitude < 7.5) == true
 
-    -- is the character standing inside the cabin or on the roof?
+    -- is the character standing inside the cabin, on the lift, or on the roof?
     local aboard = false
-    if hrp then
-        local lp = prevPivot:PointToObjectSpace(hrp.Position)
-        if math.abs(lp.X) <= 8.3 and lp.Z >= -22.8 and lp.Z <= 18.0 then
-            if (lp.Y > -4.6 and lp.Y < 3.4) or (lp.Y >= 3.8 and lp.Y < 8.2) then
-                aboard = true
-            end
+    local lp = hrp and prevPivot:PointToObjectSpace(hrp.Position) or nil
+    if lp then
+        if math.abs(lp.X) <= 8.3 and lp.Z >= -22.8 and lp.Z <= 18.0 and lp.Y > -4.6 and lp.Y < 8.2 then
+            aboard = true
         end
     end
+
+    -- is the character standing on the elevator pad?
+    local lift = ship.elevator
+    local liftTop = lift.downY + 0.15 + (lift.upY - lift.downY) * lift.y
+    local onLift = lp ~= nil and hum ~= nil and hrp ~= nil and hum.Health > 0
+        and math.abs(lp.X) <= 2.25
+        and math.abs(lp.Z - lift.z) <= 2.25
+        and lp.Y > liftTop + 0.6 and lp.Y < liftTop + 6.0
 
     -- P: autopilot on/off (from the pilot seat, or anywhere inside the ship)
     if UIS:IsKeyDown(Enum.KeyCode.P) then
@@ -1203,6 +1254,27 @@ local function stepShip(ship, dt)
         if ship.autopilot and ship.state == "hover" then
             updateAutoFlight(ship, dt)
         end
+        -- elevator: stand on the pad and press E to ride up to the roof or down to the cabin
+        if onLift then
+            if eDown and not ship.eLatch then
+                ship.eLatch = true
+                lift.target = (lift.target == 1) and 0 or 1
+                setStatus(lift.target == 1 and "Elevator — going up to the roof" or "Elevator — going down to the cabin")
+            end
+            if not ship.liftHint then
+                ship.liftHint = true
+                if lift.target == lift.y then
+                    setStatus(lift.y == 1 and "Roof — press E on the pad to go down to the cabin"
+                        or "Elevator — press E to go up to the roof")
+                end
+            end
+        elseif ship.liftHint then
+            ship.liftHint = false
+            if not ship.nearSeat then
+                setStatus(ship.state == "landed" and "Landed — walk up the rear ramp and press E at the pilot seat"
+                    or "Hovering — press P for autopilot, E at the seat to fly, or LMB to recall")
+            end
+        end
         -- stand near the pilot seat and press E to fly
         if hum and hrp and hum.Health > 0 and (hrp.Position - seatPos).Magnitude < 7.5 then
             if eDown and not ship.eLatch then
@@ -1236,6 +1308,24 @@ local function stepShip(ship, dt)
             end
         elseif ship.state == "hover" then
             ship.doorTarget = 0
+        end
+    end
+
+    -- elevator travel (carries a character who stands on the pad)
+    if lift.y ~= lift.target then
+        local travel = lift.upY - lift.downY
+        local step = math.min(1, LIFT_SPEED * dt / travel)
+        local ny = lift.y + math.clamp(lift.target - lift.y, -step, step)
+        local moved = (ny - lift.y) * travel
+        lift.y = ny
+        applyPivot(ship, ship.pivot)
+        if onLift and hrp and ship.pilotHum == nil and ship.state ~= "pilot" then
+            hrp.CFrame = hrp.CFrame + ship.pivot:VectorToWorldSpace(Vector3.new(0, moved, 0))
+        end
+        if lift.y == lift.target and onLift and ship.pilotHum == nil
+            and (ship.state == "landed" or ship.state == "hover") then
+            setStatus(lift.y == 1 and "Roof — step off, press E on the pad to go down"
+                or "Cabin — press E on the pad to go up to the roof")
         end
     end
 
