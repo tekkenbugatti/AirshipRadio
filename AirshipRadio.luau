@@ -4,6 +4,9 @@
 -- front of you with its rear ramp down. Walk up the ramp and press E at the pilot seat.
 -- Pilot: W/S thrust, A/D turn, Q/E lift, P autopilot, G autopilot mode, Space to stand up.
 -- Autopilot modes: circle the map, straight line, figure 8, patrol back and forth.
+-- Walking into the cabin turns autopilot on. Turning autopilot off in the air lands the ship slowly.
+-- E near the rear door opens/closes the ramp (also in the air). R near the door grabs/lets go of the rope.
+-- On the rope: W reels in, S reels out.
 -- Stand on the lift pad in the middle of the cabin and press E to ride up to the roof.
 -- LMB with the radio recalls the ship.
 --
@@ -31,7 +34,7 @@ local COL = {
     amber   = Color3.fromRGB(255, 168, 40),
     green   = Color3.fromRGB(110, 255, 160),
     white   = Color3.fromRGB(232, 240, 250),
-    glass   = Color3.fromRGB(120, 196, 232),
+    glass   = Color3.fromRGB(240, 240, 240),
     seat    = Color3.fromRGB(40, 46, 62),
     seatLt  = Color3.fromRGB(70, 82, 104),
 }
@@ -40,6 +43,7 @@ local SPAWN_FAR      = 95    -- studs behind the player where the ship appears
 local SPAWN_UP       = 135   -- studs above the landing point where the ship appears
 local HOVER_UP       = 22    -- pause height above the landing point before it sets down
 local APPROACH_SPEED = 85
+local APPROACH_ACCEL = 5     -- gain per second when the ship is called
 local DESCEND_TIME   = 3.2
 local LAND_DIST      = 34    -- ship center distance in front of the player
 local PILOT_YAW_RATE = 0.9
@@ -49,6 +53,15 @@ local AUTO_SPEED     = 50    -- autopilot circle speed (studs/s)
 local LIFT_SPEED     = 6.5   -- elevator travel speed (studs/s)
 local BOB_AMP        = 0.4   -- hover bob height (studs)
 local BOB_SPEED      = 1.5   -- hover bob rate (radians/s)
+local AUTOLAND_SINK  = 7     -- slow descent speed when autopilot is switched off in the air
+local ROPE_ANCHOR_LOCAL = Vector3.new(0, 2.15, -23.2) -- rope exit at the top of the rear door
+local ROPE_HAND_UP   = 2.2   -- hands above the root when hanging
+local ROPE_HANG_BACK = 6.6   -- hang behind the open ramp
+local ROPE_START     = 8     -- rope length on attach
+local ROPE_MIN       = 2.5
+local ROPE_MAX       = 45
+local ROPE_SPEED     = 11    -- reel speed (studs/s)
+local ROPE_CLIMB_LEN = 4.2   -- at or below this rope length you can step back aboard
 
 -- Sound effects (Roblox Creator Store audio, verified to load in game)
 local SFX = {
@@ -431,12 +444,24 @@ local function buildShip()
     P("CoPilotPedestal", Vector3.new(1.1, 1.2, 0.9), CFrame.new(3.3, -3.4, 13.6), dark, METAL, { collide = true })
     P("CoPilotBack", Vector3.new(2.1, 2.3, 0.45), CFrame.new(3.3, -0.95, 12.5), COL.seatLt, SMOOTH, { collide = true })
 
-    -- passenger benches (along both walls)
+    -- futuristic passenger pods (hover-style seats along both walls)
     for _, sx in ipairs({ -1, 1 }) do
         for _, bz in ipairs({ 4.5, -4.5 }) do
-            P("BenchSeat", Vector3.new(1.8, 0.7, 3.3), CFrame.new(sx * 7.5, -2.55, bz), COL.seat, SMOOTH, { collide = true })
-            P("BenchBack", Vector3.new(0.45, 2.6, 3.6), CFrame.new(sx * 8.23, -1.65, bz), COL.seatLt, SMOOTH, { collide = true })
-            P("BenchPedestal", Vector3.new(1.7, 1.1, 3.2), CFrame.new(sx * 7.45, -3.45, bz), dark, METAL, { collide = true })
+            local tilt = CFrame.Angles(0, 0, -sx * 0.10)
+            P("PodMount", Vector3.new(0.6, 2.1, 2.5), CFrame.new(sx * 8.2, -1.85, bz), dark, METAL, { collide = true })
+            P("PodBack", Vector3.new(0.45, 2.7, 3.1), CFrame.new(sx * 8.02, -1.25, bz) * tilt, hull2, SMOOTH, { collide = true })
+            P("PodBackTrim", Vector3.new(0.1, 2.4, 0.14), CFrame.new(sx * 7.77, -1.25, bz - 1.42) * tilt, COL.cyan, NEON, {})
+            P("PodBackTrim2", Vector3.new(0.1, 2.4, 0.14), CFrame.new(sx * 7.77, -1.25, bz + 1.42) * tilt, COL.cyan, NEON, {})
+            P("PodHeadrest", Vector3.new(0.55, 0.55, 1.9), CFrame.new(sx * 8.16, 0.42, bz) * tilt, armor, SMOOTH, { collide = true })
+            P("PodHeadGlow", Vector3.new(0.1, 0.12, 1.4), CFrame.new(sx * 7.86, 0.42, bz), COL.cyanHot, NEON, {})
+            P("PodSeatBase", Vector3.new(1.8, 0.3, 3.2), CFrame.new(sx * 7.6, -2.62, bz), dark, METAL, { collide = true })
+            P("PodCushion", Vector3.new(1.6, 0.28, 2.95), CFrame.new(sx * 7.58, -2.36, bz), armor, SMOOTH, { collide = true })
+            P("PodUnderGlow", Vector3.new(1.5, 0.08, 2.85), CFrame.new(sx * 7.58, -2.84, bz), COL.cyan, NEON, {})
+            for _, az in ipairs({ -1.62, 1.62 }) do
+                P("PodArm", Vector3.new(1.0, 0.42, 0.32), CFrame.new(sx * 7.65, -2.18, bz + az), armor, SMOOTH, { collide = true })
+                P("PodArmGlow", Vector3.new(0.8, 0.08, 0.16), CFrame.new(sx * 7.65, -1.94, bz + az), COL.cyanHot, NEON, {})
+            end
+            P("PodFloorGuide", Vector3.new(0.14, 0.04, 3.0), CFrame.new(sx * 5.9, -3.96, bz), COL.amber, NEON, { transparency = 0.1 })
         end
     end
 
@@ -474,14 +499,110 @@ local function buildShip()
         target = 0,
     }
 
-    -- cargo crates at the rear
-    P("CrateL1", Vector3.new(2.8, 2.1, 2.8), CFrame.new(-6.6, -2.95, -17.8), hull2, SMOOTH, { collide = true })
-    P("CrateL1Tag", Vector3.new(0.06, 0.5, 1.4), CFrame.new(-5.18, -2.7, -17.8), COL.amber, NEON, {})
-    P("CrateL2", Vector3.new(1.8, 1.1, 1.8), CFrame.new(-6.6, -1.35, -17.8), armor, SMOOTH, { collide = true })
-    P("CrateL2Tag", Vector3.new(0.06, 0.3, 1.0), CFrame.new(-5.68, -1.35, -17.8), COL.cyan, NEON, {})
-    P("CrateR1", Vector3.new(2.6, 2.0, 2.4), CFrame.new(6.9, -3.0, -18.3), hull2, SMOOTH, { collide = true })
-    P("CrateR1Tag", Vector3.new(0.06, 0.45, 1.2), CFrame.new(5.58, -2.8, -18.3), COL.amber, NEON, {})
-    P("CrateR2", Vector3.new(1.6, 1.1, 1.6), CFrame.new(6.9, -1.45, -18.3), armor, SMOOTH, { collide = true })
+    -- ============================ INTERIOR DETAILS ============================
+    -- overhead luggage racks along both side walls
+    for _, sx in ipairs({ -1, 1 }) do
+        for _, seg in ipairs({ { z = -8.5, len = 7.0 }, { z = 3.5, len = 10.0 } }) do
+            local zc, len = seg.z, seg.len
+            P("LuggageRack", Vector3.new(0.9, 0.55, len), CFrame.new(sx * 8.0, 2.42, zc), hull2, SMOOTH, {})
+            P("LuggageTrim", Vector3.new(0.08, 0.1, len - 0.5), CFrame.new(sx * 7.52, 2.16, zc), COL.cyan, NEON, { transparency = 0.15 })
+            for _, hz in ipairs({ -len * 0.3, 0, len * 0.3 }) do
+                P("LuggageHandle", Vector3.new(0.12, 0.16, 0.9), CFrame.new(sx * 7.53, 2.5, zc + hz), dark, SMOOTH, {})
+            end
+            for _, ez in ipairs({ -1, 1 }) do
+                P("LuggageBracket", Vector3.new(0.8, 0.16, 0.16), CFrame.new(sx * 8.1, 2.05, zc + ez * (len / 2 - 0.35)), armor, METAL, {})
+            end
+        end
+    end
+
+    -- ceiling conduits along both sides
+    for _, sx in ipairs({ -1, 1 }) do
+        P("CeilPipe", Vector3.new(36.5, 0.3, 0.3), CFrame.new(sx * 4.4, 2.66, -2.6) * CFrame.Angles(0, math.pi / 2, 0), steel, METAL, { shape = Enum.PartType.Cylinder })
+        for _, pz in ipairs({ -19, -13, -7, -1, 5, 11, 16 }) do
+            P("CeilPipeClamp", Vector3.new(0.55, 0.46, 0.34), CFrame.new(sx * 4.4, 2.66, pz), dark, SMOOTH, {})
+        end
+    end
+
+    -- hanging grab straps above the walkway
+    for _, sx in ipairs({ -1, 1 }) do
+        for _, sz in ipairs({ -15, -11, 0, 8 }) do
+            P("GrabStrap", Vector3.new(0.16, 0.8, 0.16), CFrame.new(sx * 3.6, 2.35, sz), dark, SMOOTH, {})
+            P("GrabHandle", Vector3.new(0.8, 0.16, 0.16), CFrame.new(sx * 3.6, 1.9, sz), COL.amber, NEON, {})
+        end
+    end
+
+    -- crew supply table (left side, mid cabin)
+    P("SupplyTable", Vector3.new(3.2, 0.22, 1.9), CFrame.new(-5.4, -2.4, 9.2), COL.inTrim, SMOOTH, { collide = true })
+    for _, tx in ipairs({ -6.35, -4.45 }) do
+        P("SupplyTableLeg", Vector3.new(0.45, 1.5, 1.4), CFrame.new(tx, -3.25, 9.2), dark, METAL, { collide = true })
+    end
+    P("TableMap", Vector3.new(1.6, 0.04, 1.1), CFrame.new(-5.75, -2.27, 9.2) * CFrame.Angles(0, 0.18, 0), COL.white, SMOOTH, {})
+    P("TableMapRoute", Vector3.new(1.1, 0.02, 0.12), CFrame.new(-5.75, -2.24, 9.2) * CFrame.Angles(0, 0.18, 0), COL.cyan, NEON, {})
+    P("TableMapMark", Vector3.new(0.2, 0.02, 0.2), CFrame.new(-5.35, -2.23, 9.08) * CFrame.Angles(0, 0.18, 0), COL.amber, NEON, {})
+    P("SupplyMug", Vector3.new(0.34, 0.4, 0.34), CFrame.new(-4.35, -2.09, 8.6), COL.white, SMOOTH, {})
+    P("SupplyMugBand", Vector3.new(0.36, 0.12, 0.36), CFrame.new(-4.35, -2.05, 8.6), COL.amber, NEON, {})
+    P("SupplyToolbox", Vector3.new(0.95, 0.42, 0.55), CFrame.new(-6.35, -2.08, 9.55) * CFrame.Angles(0, -0.12, 0), dark, METAL, {})
+    P("SupplyToolboxLatch", Vector3.new(0.16, 0.14, 0.1), CFrame.new(-6.35, -2.1, 9.26) * CFrame.Angles(0, -0.12, 0), COL.amber, NEON, {})
+    P("DeskLampBase", Vector3.new(0.42, 0.08, 0.42), CFrame.new(-4.25, -2.25, 9.9), dark, METAL, {})
+    P("DeskLampArm", Vector3.new(0.1, 0.75, 0.1), CFrame.new(-4.25, -1.92, 9.9) * CFrame.Angles(0, 0, 0.25), steel, SMOOTH, {})
+    local lampHead = P("DeskLampHead", Vector3.new(0.42, 0.18, 0.42), CFrame.new(-4.16, -1.54, 9.9), COL.cyanHot, NEON, {})
+    local lampLight = Instance.new("PointLight")
+    lampLight.Color = COL.cyan
+    lampLight.Range = 9
+    lampLight.Brightness = 1.0
+    lampLight.Shadows = false
+    lampLight.Parent = lampHead
+
+    -- tall wall lockers at the rear corners
+    for _, sx in ipairs({ -1, 1 }) do
+        P("WallLocker", Vector3.new(1.7, 3.0, 1.1), CFrame.new(sx * 6.95, -2.5, -21.3), armor, SMOOTH, { collide = true })
+        P("WallLockerDoor", Vector3.new(1.45, 2.7, 0.08), CFrame.new(sx * 6.95, -2.5, -20.72), hull2, SMOOTH, {})
+        P("WallLockerSeam", Vector3.new(0.06, 2.7, 0.1), CFrame.new(sx * 6.95, -2.5, -20.68), dark, SMOOTH, {})
+        P("WallLockerHandle", Vector3.new(0.12, 0.7, 0.14), CFrame.new(sx * 6.42, -2.3, -20.64), steel, METAL, {})
+        P("WallLockerTag", Vector3.new(0.7, 0.12, 0.08), CFrame.new(sx * 6.95, -1.22, -20.67), COL.cyan, NEON, {})
+    end
+
+    -- fire extinguisher on the right wall
+    P("Extinguisher", Vector3.new(1.7, 0.62, 0.62), CFrame.new(8.12, -2.1, -12.5) * CFrame.Angles(0, 0, math.pi / 2), Color3.fromRGB(205, 45, 45), METAL, { shape = Enum.PartType.Cylinder })
+    P("ExtinguisherCap", Vector3.new(0.35, 0.3, 0.3), CFrame.new(8.12, -1.08, -12.5) * CFrame.Angles(0, 0, math.pi / 2), dark, METAL, { shape = Enum.PartType.Cylinder })
+    P("ExtinguisherBracket", Vector3.new(0.5, 0.25, 0.9), CFrame.new(8.38, -1.75, -12.5), dark, METAL, {})
+    P("ExtinguisherHose", Vector3.new(0.14, 1.0, 0.14), CFrame.new(8.05, -1.55, -12.05), dark, SMOOTH, {})
+    local extSign = P("ExtinguisherSign", Vector3.new(0.1, 0.5, 1.3), CFrame.new(8.42, -0.5, -12.5), dark, SMOOTH, {})
+    local esg = Instance.new("SurfaceGui")
+    esg.Face = Enum.NormalId.Left
+    esg.CanvasSize = Vector2.new(130, 50)
+    esg.LightInfluence = 0
+    esg.Parent = extSign
+    local elbl = Instance.new("TextLabel")
+    elbl.Size = UDim2.fromScale(1, 1)
+    elbl.BackgroundTransparency = 1
+    elbl.Text = "FIRE"
+    elbl.TextColor3 = COL.amber
+    elbl.Font = Enum.Font.GothamBold
+    elbl.TextScaled = true
+    elbl.Parent = esg
+
+    -- systems status panel on the left wall
+    local sysPanel = P("SystemsPanel", Vector3.new(0.3, 2.0, 2.2), CFrame.new(-8.6, -0.25, 10.3), dark, SMOOTH, {})
+    local pg = Instance.new("SurfaceGui")
+    pg.Face = Enum.NormalId.Right
+    pg.CanvasSize = Vector2.new(440, 400)
+    pg.LightInfluence = 0
+    pg.Parent = sysPanel
+    local plbl = Instance.new("TextLabel")
+    plbl.Size = UDim2.fromScale(1, 1)
+    plbl.BackgroundTransparency = 1
+    plbl.Text = "KESTREL SYSTEMS\n\nPWR     98%\nAIR    100%\nLIFT  READY\nALT   HOLD"
+    plbl.TextColor3 = COL.cyanHot
+    plbl.Font = Enum.Font.Code
+    plbl.TextSize = 36
+    plbl.TextXAlignment = Enum.TextXAlignment.Left
+    plbl.TextYAlignment = Enum.TextYAlignment.Top
+    plbl.Parent = pg
+    P("SystemsButtonBar", Vector3.new(0.16, 0.42, 1.9), CFrame.new(-8.44, -1.45, 10.3), dark, SMOOTH, {})
+    for i, bc in ipairs({ COL.cyan, COL.green, COL.amber }) do
+        P("SystemsButton", Vector3.new(0.18, 0.26, 0.4), CFrame.new(-8.33, -1.45, 9.55 + (i - 1) * 0.75), bc, NEON, {})
+    end
 
     -- interior lights
     do
@@ -515,6 +636,11 @@ local function buildShip()
     end
     addDoorPart(Vector3.new(6.0, 0.35, 0.05), CFrame.new(0, G.rampLen - 0.25, 0.2), COL.amber, NEON, {})
     addDoorPart(Vector3.new(6.0, 0.1, 0.05), CFrame.new(0, 0.25, 0.2), COL.cyan, NEON, {})
+
+    -- rope winch above the rear door + the rope itself (hidden until attached)
+    P("RopeWinch", Vector3.new(1.9, 0.5, 0.55), CFrame.new(0, 2.2, -23.0), armor, METAL, {})
+    P("RopeDrum", Vector3.new(1.2, 0.42, 0.42), CFrame.new(0, 2.2, -23.3), steel, METAL, { shape = Enum.PartType.Cylinder })
+    local ropePart = P("Rope", Vector3.new(1, 0.16, 0.16), CFrame.new(0, -50, 0), Color3.fromRGB(205, 190, 160), SMOOTH, { shape = Enum.PartType.Cylinder, transparency = 1 })
 
     local ship = {
         model = model,
@@ -550,6 +676,14 @@ local function buildShip()
         doorHinge = hinge,
         doorAngle = 0,
         doorTarget = 0,
+        doorHint = false,
+        boardArmed = true,
+        offShipT = 0,
+        lastGroundY = nil,
+        ropePart = ropePart,
+        ropeAttached = false,
+        ropeLen = ROPE_START,
+        ropeLatch = false,
         pivot = CFrame.new(),
         state = "approach",
         yaw = 0,
@@ -599,7 +733,7 @@ end
 
 local function refreshScreen(ship)
     if not ship.screenLabel then return end
-    local map = { approach = "INBOUND", descend = "DESCENDING", landed = "LANDED", pilot = "PILOTING", hover = "HOVERING" }
+    local map = { approach = "INBOUND", descend = "DESCENDING", landed = "LANDED", pilot = "PILOTING", hover = "HOVERING", autoland = "LANDING" }
     local stText = map[ship.state] or "STANDBY"
     if ship.autopilot then stText = "AUTOPILOT" end
     ship.screenLabel.Text = string.format(
@@ -623,7 +757,8 @@ local function buildHud()
     local card = Instance.new("Frame")
     card.Name = "Card"
     card.AnchorPoint = Vector2.new(0.5, 1)
-    card.Position = UDim2.new(0.5, 0, 1, -16)
+    -- Sit above the Roblox hotbar instead of underneath it.
+    card.Position = UDim2.new(0.5, 0, 1, -100)
     card.Size = UDim2.new(0, 440, 0, 70)
     card.BackgroundColor3 = Color3.fromRGB(10, 15, 24)
     card.BackgroundTransparency = 0.25
@@ -703,6 +838,87 @@ end
 local function setStatus(text)
     if hud and hud.status then hud.status.Text = text end
     updateRadioDisplay()
+end
+
+-- ===========================================================================
+-- Rope from the rear door
+-- ===========================================================================
+local function ropeBackDir(ship)
+    local back = ship.pivot:VectorToWorldSpace(Vector3.new(0, 0, -1))
+    back = Vector3.new(back.X, 0, back.Z)
+    if back.Magnitude > 1e-3 then return back.Unit end
+    return Vector3.new(0, 0, -1)
+end
+
+local function updateRopeVisual(ship, anchor, hrp)
+    local rope = ship.ropePart
+    if not rope then return end
+    if not ship.ropeAttached or not hrp then
+        rope.Transparency = 1
+        return
+    end
+    local a = anchor
+    local b = hrp.Position + Vector3.new(0, ROPE_HAND_UP, 0)
+    local d = b - a
+    local len = d.Magnitude
+    if len < 0.15 then
+        rope.Transparency = 1
+        return
+    end
+    local dir = d / len
+    local ref = Vector3.new(0, 0, 1)
+    local yAxis = ref - dir * ref:Dot(dir)
+    if yAxis.Magnitude < 1e-3 then
+        ref = Vector3.new(1, 0, 0)
+        yAxis = ref - dir * ref:Dot(dir)
+    end
+    yAxis = yAxis.Unit
+    local zAxis = dir:Cross(yAxis)
+    rope.CFrame = CFrame.fromMatrix((a + b) * 0.5, dir, yAxis, zAxis)
+    rope.Size = Vector3.new(len, 0.16, 0.16)
+    rope.Transparency = 0
+end
+
+local function attachRope(ship, hum, hrp)
+    if not ship.ropePart or not hrp then return end
+    local anchor = ship.pivot * ROPE_ANCHOR_LOCAL
+    local back = ropeBackDir(ship)
+    local len = ROPE_START
+    local gy = groundYUnder(ship.model, anchor.X + back.X * ROPE_HANG_BACK, anchor.Z + back.Z * ROPE_HANG_BACK, anchor.Y + 2)
+    if gy then
+        len = math.min(len, anchor.Y - ROPE_HAND_UP - (gy + 3.0))
+    end
+    ship.ropeLen = math.clamp(len, ROPE_MIN, ROPE_MAX)
+    ship.ropeAttached = true
+    pcall(function() hum.PlatformStand = true end)
+    setStatus("On rope — W reel in to climb aboard, S reel out, R let go")
+end
+
+local function detachRope(ship, hum)
+    if not ship.ropeAttached then return end
+    ship.ropeAttached = false
+    if ship.ropePart then ship.ropePart.Transparency = 1 end
+    if hum then pcall(function() hum.PlatformStand = false end) end
+    local ch = player.Character
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end
+    setStatus("Let go of the rope")
+end
+
+-- reel all the way in (or let go near the top) to step safely onto the deck
+local function climbAboardFromRope(ship, hum, hrp)
+    if not ship.ropeAttached then return end
+    detachRope(ship, hum)
+    if hum then pcall(function() hum.PlatformStand = false end) end
+    if hrp then
+        hrp.CFrame = ship.pivot * CFrame.new(0, -0.9, -20.0) * CFrame.Angles(0, math.pi, 0)
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end
+    setStatus("Climbed back aboard")
 end
 
 -- ===========================================================================
@@ -845,6 +1061,8 @@ end
 local function startApproach(ship, landPos, yaw, fromCF)
     ship.landCF = CFrame.new(landPos) * CFrame.Angles(0, yaw, 0)
     ship.hoverPos = landPos + Vector3.new(0, HOVER_UP, 0)
+    ship.lastGroundY = landPos.Y - G.landOffset
+    ship.approachSpeed = 0
     ship.targetYaw = yaw
     ship.roll, ship.pitch, ship.speed = 0, 0, 0
     ship.autopilot = false
@@ -922,8 +1140,9 @@ local function updateApproach(ship, dt)
     local horiz = Vector3.new(delta.X, 0, delta.Z)
     local hDist = horiz.Magnitude
     local vy = math.clamp(delta.Y, -22 * dt, 26 * dt)
-    local speed = APPROACH_SPEED
-    if hDist < 28 then speed = math.max(16, APPROACH_SPEED * (hDist / 28)) end
+    ship.approachSpeed = math.min(APPROACH_SPEED, (ship.approachSpeed or 0) + APPROACH_ACCEL * dt)
+    local speed = ship.approachSpeed
+    if hDist < 28 then speed = math.min(speed, math.max(16, APPROACH_SPEED * (hDist / 28))) end
     local hStep = math.min(hDist, speed * dt)
     local newPos = pos + Vector3.new(0, vy, 0)
     if hDist > 1e-3 then newPos = newPos + horiz.Unit * hStep end
@@ -1100,11 +1319,19 @@ local function setAutopilot(ship, on)
         if ship.pilotHum then
             setStatus("Piloting — W/S thrust  A/D turn  Q/E lift  P autopilot  G mode  Space to stand up")
         else
-            ship.speed, ship.roll, ship.pitch = 0, 0, 0
-            ship.state = "hover"
-            ship.doorTarget = 0
-            applyPivot(ship, CFrame.new(ship.pivot.Position) * CFrame.Angles(0, ship.yaw, 0))
-            setStatus("Hovering — press P for autopilot, E at the seat to fly, or LMB to recall")
+            local pos = ship.pivot.Position
+            local gy = groundYUnder(ship.model, pos.X, pos.Z, pos.Y + 40)
+            if gy and pos.Y <= gy + G.landOffset + 1.0 then
+                ship.speed, ship.roll, ship.pitch = 0, 0, 0
+                ship.state = "landed"
+                ship.landCF = CFrame.new(pos.X, gy + G.landOffset, pos.Z) * CFrame.Angles(0, ship.yaw, 0)
+                ship.doorTarget = 1
+                applyPivot(ship, ship.landCF)
+                setStatus("Landed — walk up the rear ramp and press E at the pilot seat")
+            else
+                ship.state = "autoland"
+                setStatus("Autopilot off — descending slowly to land (P turns autopilot back on)")
+            end
         end
     end
 end
@@ -1173,6 +1400,30 @@ local function updateAutoFlight(ship, dt)
     local rollTarget = -(turn / math.max(dt, 1e-4)) / maxRate * 0.16
     ship.roll = ship.roll + (rollTarget - ship.roll) * math.min(1, dt * 2.5)
     ship.pitch = ship.pitch + (0.02 - ship.pitch) * math.min(1, dt * 2)
+    applyPivot(ship, CFrame.new(newPos) * CFrame.Angles(0, ship.yaw, 0) * CFrame.Angles(ship.pitch, 0, ship.roll))
+end
+
+local function updateAutoland(ship, dt)
+    local pos = ship.pivot.Position
+    ship.speed = ship.speed + (0 - ship.speed) * math.min(1, dt * 1.4)
+    ship.roll = ship.roll + (0 - ship.roll) * math.min(1, dt * 2.5)
+    ship.pitch = ship.pitch + (0.01 - ship.pitch) * math.min(1, dt * 2)
+    local fwd = Vector3.new(math.sin(ship.yaw), 0, math.cos(ship.yaw))
+    local newPos = pos + fwd * ship.speed * dt - Vector3.new(0, AUTOLAND_SINK * dt, 0)
+    local gy = groundYUnder(ship.model, newPos.X, newPos.Z, newPos.Y + 80)
+    if gy then ship.lastGroundY = gy end
+    if not gy then gy = ship.lastGroundY end
+    if gy and newPos.Y <= gy + G.landOffset + 0.05 then
+        newPos = Vector3.new(newPos.X, gy + G.landOffset, newPos.Z)
+        ship.landCF = CFrame.new(newPos) * CFrame.Angles(0, ship.yaw, 0)
+        ship.speed, ship.roll, ship.pitch = 0, 0, 0
+        ship.state = "landed"
+        ship.doorTarget = 1
+        applyPivot(ship, ship.landCF)
+        if radioRef and radioRef.ping then radioRef.ping:Play() end
+        setStatus("Landed — walk up the rear ramp and press E at the pilot seat")
+        return
+    end
     applyPivot(ship, CFrame.new(newPos) * CFrame.Angles(0, ship.yaw, 0) * CFrame.Angles(ship.pitch, 0, ship.roll))
 end
 
@@ -1276,13 +1527,20 @@ local function stepShip(ship, dt)
     local seatPos = (ship.pivot * CFrame.new(0, -2.1, 13.6)).Position
     local nearNow = (hum ~= nil and hrp ~= nil and hum.Health > 0 and (hrp.Position - seatPos).Magnitude < 7.5) == true
 
-    -- is the character standing inside the cabin, on the lift, or on the roof?
+    -- is the character standing on any part of the ship (cabin, lift, roof, ramp, nose or tail)?
     local aboard = false
+    local onRamp = false
     local lp = hrp and prevPivot:PointToObjectSpace(hrp.Position) or nil
-    if lp then
-        -- hull footprint (cabin, lift and the whole roof, incl. a jump above the roof)
-        if math.abs(lp.X) <= 10.0 and lp.Z >= -23.5 and lp.Z <= 19.5 and lp.Y > -4.6 and lp.Y <= 15.0 then
+    if hrp and hum and hum.Health > 0 then
+        local floorParams = RaycastParams.new()
+        floorParams.FilterType = Enum.RaycastFilterType.Exclude
+        floorParams.FilterDescendantsInstances = { ch }
+        local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), floorParams)
+        if hit and hit.Instance:IsDescendantOf(ship.model) then
             aboard = true
+            if hit.Instance.Name == "Ramp" then
+                onRamp = true
+            end
         end
     end
 
@@ -1294,11 +1552,32 @@ local function stepShip(ship, dt)
         and math.abs(lp.Z - lift.z) <= 2.25
         and lp.Y > liftTop + 0.6 and lp.Y < liftTop + 6.0
 
+    -- near the rear door?
+    local nearDoor = lp ~= nil and hum ~= nil and hrp ~= nil and hum.Health > 0
+        and (lp - Vector3.new(0, -1.0, -22.8)).Magnitude < 10.0
+
+    -- walking into (or onto) the airship turns autopilot on; it re-arms only after you leave the ship
+    -- (standing on the ramp does not count yet, so the ramp can close after you step inside)
+    local boardZone = aboard and not onRamp
+    if boardZone then
+        if ship.boardArmed and ship.pilotHum == nil and not ship.ropeAttached
+            and not ship.autopilot and (ship.state == "landed" or ship.state == "hover") then
+            setAutopilot(ship, true)
+        end
+        ship.boardArmed = false
+        ship.offShipT = 0
+    elseif aboard then
+        ship.offShipT = 0
+    else
+        ship.offShipT = ship.offShipT + dt
+        if ship.offShipT > 0.5 then ship.boardArmed = true end
+    end
+
     -- P: autopilot on/off (from the pilot seat, or anywhere inside the ship)
     if keyDown(Enum.KeyCode.P) then
         if not ship.autoLatch then
             ship.autoLatch = true
-            if (ship.state == "pilot" or ship.state == "landed" or ship.state == "hover")
+            if (ship.state == "pilot" or ship.state == "landed" or ship.state == "hover" or ship.state == "autoland")
                 and (ship.pilotHum ~= nil or nearNow or aboard) then
                 setAutopilot(ship, not ship.autopilot)
             end
@@ -1338,9 +1617,11 @@ local function stepShip(ship, dt)
     elseif ship.state == "descend" then
         updateDescend(ship, dt)
     else
-        -- unmanned autopilot keeps flying the circle
+        -- unmanned autopilot keeps flying the circle; autoland descends slowly to the ground
         if ship.autopilot and ship.state == "hover" then
             updateAutoFlight(ship, dt)
+        elseif ship.state == "autoland" then
+            updateAutoland(ship, dt)
         end
         -- elevator: stand on the pad and press E to ride up to the roof or down to the cabin
         if onLift then
@@ -1363,10 +1644,54 @@ local function stepShip(ship, dt)
                     or "Hovering — press P for autopilot, E at the seat to fly, or LMB to recall")
             end
         end
+        -- E near the rear door: open or close the ramp (also in the air)
+        if nearDoor and not onLift and ship.pilotHum == nil then
+            if eDown and not ship.eLatch then
+                ship.eLatch = true
+                local opening = ship.doorTarget ~= 1
+                ship.doorTarget = opening and 1 or 0
+                ship.doorHint = false
+                setStatus(opening and "Rear ramp opening" or "Rear ramp closing")
+            end
+        end
+
+        -- R near the rear door: grab the rope, press R again to let go
+        if keyDown(Enum.KeyCode.R) then
+            if not ship.ropeLatch then
+                ship.ropeLatch = true
+                if ship.ropeAttached then
+                    if (ship.ropeLen or ROPE_MAX) <= ROPE_CLIMB_LEN and hum and hrp and hum.Health > 0 then
+                        climbAboardFromRope(ship, hum, hrp)
+                    else
+                        detachRope(ship, hum)
+                    end
+                elseif nearDoor and hum and hrp and hum.Health > 0 then
+                    attachRope(ship, hum, hrp)
+                end
+            end
+        else
+            ship.ropeLatch = false
+        end
+
+        -- door / rope hint
+        if nearDoor and not onLift and not ship.ropeAttached and not nearNow then
+            if not ship.doorHint then
+                ship.doorHint = true
+                if ship.doorTarget == 1 then
+                    setStatus("Rear door open — E closes it, R attaches the rope")
+                else
+                    setStatus("Rear door closed — E opens it, R attaches the rope")
+                end
+            end
+        elseif not nearDoor then
+            ship.doorHint = false
+        end
+
         -- stand near the pilot seat and press E to fly
         if hum and hrp and hum.Health > 0 and (hrp.Position - seatPos).Magnitude < 7.5 then
             if eDown and not ship.eLatch then
                 ship.eLatch = true
+                if ship.ropeAttached then detachRope(ship, hum) end
                 ship.pilotHum = hum
                 ship.autopilot = false
                 ship.state = "pilot"
@@ -1384,7 +1709,6 @@ local function stepShip(ship, dt)
         end
         if not eDown then ship.eLatch = false end
         if ship.state == "landed" then
-            ship.doorTarget = 1
             if hum and hrp and (hrp.Position - seatPos).Magnitude < 7.5 then
                 if not ship.nearSeat then
                     ship.nearSeat = true
@@ -1394,8 +1718,6 @@ local function stepShip(ship, dt)
                 ship.nearSeat = false
                 setStatus("Landed — walk up the rear ramp and press E at the pilot seat")
             end
-        elseif ship.state == "hover" then
-            ship.doorTarget = 0
         end
     end
 
@@ -1454,8 +1776,51 @@ local function stepShip(ship, dt)
         applyPivot(ship, ship.pivot)
     end
 
+    -- rope: keep the hanging player under the door winch, W/S reels in/out
+    if ship.ropeAttached then
+        if not hum or not hrp or hum.Health <= 0 then
+            ship.ropeAttached = false
+            if ship.ropePart then ship.ropePart.Transparency = 1 end
+            if hum then pcall(function() hum.PlatformStand = false end) end
+        else
+            local reel = (keyDown(Enum.KeyCode.W) and -1 or 0) + (keyDown(Enum.KeyCode.S) and 1 or 0)
+            local climbed = false
+            if reel ~= 0 then
+                ship.ropeLen = math.clamp(ship.ropeLen + reel * ROPE_SPEED * dt, ROPE_MIN, ROPE_MAX)
+                if reel < 0 and ship.ropeLen <= ROPE_MIN + 0.05 then
+                    climbAboardFromRope(ship, hum, hrp)
+                    climbed = true
+                end
+            end
+            if not climbed then
+                local anchor = ship.pivot * ROPE_ANCHOR_LOCAL
+                local back = ropeBackDir(ship)
+                local function hangPoint(len)
+                    return anchor - Vector3.new(0, len + ROPE_HAND_UP, 0) + back * ROPE_HANG_BACK
+                end
+                local hangPos = hangPoint(ship.ropeLen)
+                local gy = groundYUnder(ship.model, hangPos.X, hangPos.Z, anchor.Y + 2)
+                if gy then
+                    local floorY = gy + 3.0
+                    if hangPos.Y < floorY then
+                        local maxLen = math.max(ROPE_MIN, anchor.Y - ROPE_HAND_UP - floorY)
+                        if ship.ropeLen > maxLen then ship.ropeLen = maxLen end
+                        hangPos = hangPoint(ship.ropeLen)
+                        if hangPos.Y < floorY then
+                            hangPos = Vector3.new(hangPos.X, floorY, hangPos.Z)
+                        end
+                    end
+                end
+                hrp.CFrame = CFrame.new(hangPos) * (hrp.CFrame - hrp.CFrame.Position)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                updateRopeVisual(ship, anchor, hrp)
+            end
+        end
+    end
+
     -- carry a passenger who is not in a seat along with the moving ship (move, turn, roll and bob)
-    if aboard and hrp and ship.pilotHum == nil and ship.state ~= "pilot" then
+    if aboard and hrp and ship.pilotHum == nil and ship.state ~= "pilot" and not ship.ropeAttached then
         local delta = ship.pivot * prevPivot:Inverse()
         hrp.CFrame = delta * hrp.CFrame
     end
@@ -1471,6 +1836,11 @@ end
 local function destroyAll()
     unbindPilotCam()
     if conn then conn:Disconnect(); conn = nil end
+    if shipRef and shipRef.ropeAttached then
+        local ch = player.Character
+        local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+        if hum then pcall(function() hum.PlatformStand = false end) end
+    end
     if shipRef then
         if shipRef.model then shipRef.model:Destroy() end
         shipRef = nil
@@ -1495,6 +1865,27 @@ getgenv().__KESTREL = {
     summon = function() requestShip() end,
     getShip = function() return shipRef end,
     giveRadio = function() giveRadio() end,
+    _debug = {
+        setAutopilot = function(on) if shipRef then setAutopilot(shipRef, on) end end,
+        toggleDoor = function() if shipRef then shipRef.doorTarget = (shipRef.doorTarget == 1) and 0 or 1 end end,
+        attachRope = function()
+            local ch = player.Character
+            local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+            local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+            if shipRef and hum and hrp then attachRope(shipRef, hum, hrp) end
+        end,
+        detachRope = function()
+            local ch = player.Character
+            local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+            if shipRef then detachRope(shipRef, hum) end
+        end,
+        climbRope = function()
+            local ch = player.Character
+            local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+            local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+            if shipRef and hum and hrp then climbAboardFromRope(shipRef, hum, hrp) end
+        end,
+    },
 }
 
 buildHud()
