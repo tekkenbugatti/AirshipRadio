@@ -10,6 +10,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+local SoundService = game:GetService("SoundService")
 
 local player = Players.LocalPlayer
 
@@ -42,10 +43,34 @@ local APPROACH_SPEED = 85
 local DESCEND_TIME   = 3.2
 local LAND_DIST      = 34    -- ship center distance in front of the player
 local PILOT_YAW_RATE = 0.9
-local PILOT_MAX_SPD  = 36
+local PILOT_MAX_SPD  = 50
 local PILOT_LIFT_SPD = 16
-local AUTO_SPEED     = 34    -- autopilot circle speed (studs/s)
+local AUTO_SPEED     = 50    -- autopilot circle speed (studs/s)
 local LIFT_SPEED     = 6.5   -- elevator travel speed (studs/s)
+local BOB_AMP        = 0.4   -- hover bob height (studs)
+local BOB_SPEED      = 1.5   -- hover bob rate (radians/s)
+
+-- Sound effects (Roblox Creator Store audio, verified to load in game)
+local SFX = {
+    engine      = "rbxassetid://95401030838143", -- airship engines loop
+    radioBeep   = "rbxassetid://127997181362733", -- radio beep
+    radioStatic = "rbxassetid://131562964387986", -- radio static loop
+    liftMotor   = "rbxassetid://140381371832781", -- lift motor loop
+    liftDing    = "rbxassetid://18192219147",    -- elevator ding
+    ping        = "rbxassetid://6011559008",     -- sonar ping
+}
+
+local function makeSound(parent, id, name, volume, loop, minDist, maxDist)
+    local s = Instance.new("Sound")
+    s.Name = name
+    s.SoundId = id
+    s.Volume = volume
+    s.Looped = loop
+    s.RollOffMinDistance = minDist or 10
+    s.RollOffMaxDistance = maxDist or 100
+    s.Parent = parent
+    return s
+end
 
 -- Ship geometry (local coords: +Z = nose, +Y = up)
 local G = {
@@ -538,6 +563,14 @@ local function buildShip()
         hoverPos = Vector3.new(),
         descFrom = CFrame.new(),
         descT = 0,
+        bobT = 0,
+        bobY = 0,
+        pilotLift = 0,
+    }
+    ship.audio = {
+        engine = makeSound(root, SFX.engine, "EngineLoop", 0, true, 20, 420),
+        liftMotor = makeSound(root, SFX.liftMotor, "LiftMotor", 0.45, true, 10, 90),
+        liftDing = makeSound(root, SFX.liftDing, "LiftDing", 0.6, false, 10, 90),
     }
     model.WorldPivot = CFrame.new(0, 0, 0)
     model.Parent = workspace
@@ -654,6 +687,19 @@ local function updateRadioDisplay()
     if radioRef.led then radioRef.led.Color = color end
 end
 
+-- radio static while the ship is inbound or descending
+local function updateRadioAudio()
+    if not radioRef or not radioRef.static then return end
+    local st = shipRef and shipRef.state
+    local want = (st == "approach" or st == "descend")
+    local s = radioRef.static
+    if want then
+        if not s.IsPlaying then s:Play() end
+    elseif s.IsPlaying then
+        s:Stop()
+    end
+end
+
 local function setStatus(text)
     if hud and hud.status then hud.status.Text = text end
     updateRadioDisplay()
@@ -743,15 +789,31 @@ local function buildRadioTool()
         w.Parent = parts[i]
     end
 
+    -- radio sounds (2D, in SoundService so they play even when the radio is in the backpack)
+    local sounds = {}
+    local function rs(id, volume, loop)
+        local s = Instance.new("Sound")
+        s.SoundId = id
+        s.Volume = volume
+        s.Looped = loop
+        s.Parent = SoundService
+        sounds[#sounds + 1] = s
+        return s
+    end
+    local beep = rs(SFX.radioBeep, 0.65, false)
+    rs(SFX.radioStatic, 0.2, true)  -- sounds[2]: static loop while the ship is inbound
+    rs(SFX.ping, 0.5, false)        -- sounds[3]: ping when the ship lands
+
     tool.Activated:Connect(function()
         if not radioRef then return end
         local now = tick()
         if now - (radioRef.lastClick or 0) < 0.6 then return end
         radioRef.lastClick = now
+        beep:Play()
         requestShip()
     end)
 
-    return tool, slbl, led
+    return tool, slbl, led, sounds
 end
 
 local function giveRadio()
@@ -767,9 +829,12 @@ local function giveRadio()
             if t:IsA("Tool") and t.Name == "Airship Radio" then t:Destroy() end
         end
     end
-    if radioRef and radioRef.tool then radioRef.tool:Destroy() end
-    local tool, label, led = buildRadioTool()
-    radioRef = { tool = tool, label = label, led = led, lastClick = 0 }
+    if radioRef then
+        if radioRef.tool then radioRef.tool:Destroy() end
+        for _, s in ipairs(radioRef.sounds or {}) do s:Destroy() end
+    end
+    local tool, label, led, sounds = buildRadioTool()
+    radioRef = { tool = tool, label = label, led = led, sounds = sounds, lastClick = 0, beep = sounds[1], static = sounds[2], ping = sounds[3] }
     tool.Parent = backpack or char or player:WaitForChild("Backpack")
     updateRadioDisplay()
 end
@@ -895,6 +960,7 @@ local function updateDescend(ship, dt)
         ship.doorTarget = 1
         ship.speed = 0
         applyPivot(ship, ship.landCF)
+        if radioRef and radioRef.ping then radioRef.ping:Play() end
         setStatus("Landed — walk up the rear ramp and press E at the pilot seat")
     end
 end
@@ -1110,20 +1176,28 @@ local function updateAutoFlight(ship, dt)
     applyPivot(ship, CFrame.new(newPos) * CFrame.Angles(0, ship.yaw, 0) * CFrame.Angles(ship.pitch, 0, ship.roll))
 end
 
+-- key pressed, but ignore keys while the player is typing in chat
+local function keyDown(key)
+    if UIS:GetFocusedTextBox() then return false end
+    return UIS:IsKeyDown(key)
+end
+
 local function updatePilot(ship, dt)
     local pos = ship.pivot.Position
     local eject = false
 
     if ship.autopilot then
+        ship.pilotLift = 0
         updateAutoFlight(ship, dt)
     else
-        local yawInput  = (UIS:IsKeyDown(Enum.KeyCode.A) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.D) and 1 or 0)
-        local thrInput  = (UIS:IsKeyDown(Enum.KeyCode.W) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.S) and 1 or 0)
-        local liftInput = (UIS:IsKeyDown(Enum.KeyCode.Q) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.E) and 1 or 0)
+        local yawInput  = (keyDown(Enum.KeyCode.A) and 1 or 0) - (keyDown(Enum.KeyCode.D) and 1 or 0)
+        local thrInput  = (keyDown(Enum.KeyCode.W) and 1 or 0) - (keyDown(Enum.KeyCode.S) and 1 or 0)
+        local liftInput = (keyDown(Enum.KeyCode.Q) and 1 or 0) - (keyDown(Enum.KeyCode.E) and 1 or 0)
         ship.yaw = ship.yaw + yawInput * PILOT_YAW_RATE * dt
         local targetSpeed = thrInput > 0 and PILOT_MAX_SPD or (thrInput < 0 and -12 or 0)
         ship.speed = ship.speed + (targetSpeed - ship.speed) * math.min(1, dt * 1.6)
         local fwd = Vector3.new(math.sin(ship.yaw), 0, math.cos(ship.yaw))
+        ship.pilotLift = liftInput
         local newPos = pos + fwd * ship.speed * dt + Vector3.new(0, liftInput * PILOT_LIFT_SPD * dt, 0)
         local gy = groundYUnder(ship.model, newPos.X, newPos.Z, newPos.Y + 80)
         if gy and newPos.Y < gy + G.landOffset then
@@ -1134,7 +1208,7 @@ local function updatePilot(ship, dt)
         applyPivot(ship, CFrame.new(newPos) * CFrame.Angles(0, ship.yaw, 0) * CFrame.Angles(ship.pitch, 0, ship.roll))
     end
 
-    if UIS:IsKeyDown(Enum.KeyCode.Space) then
+    if keyDown(Enum.KeyCode.Space) then
         if not ship.spaceLatch then
             ship.spaceLatch = true
             eject = true
@@ -1177,6 +1251,19 @@ local function leavePilotSeat(ship)
     if hrp then hrp.CFrame = ship.pivot * ship.standCF end
 end
 
+-- engine sound follows the ship speed; quiet when landed
+local function updateShipAudio(ship, dt)
+    local au = ship.audio
+    if not au then return end
+    local e = au.engine
+    local frac = math.clamp(math.abs(ship.speed or 0) / PILOT_MAX_SPD, 0, 1)
+    local volT = (ship.state ~= "landed") and (0.22 + 0.3 * frac) or 0
+    local pitchT = 0.72 + 0.5 * frac
+    e.Volume = e.Volume + (volT - e.Volume) * math.min(1, dt * 3)
+    e.PlaybackSpeed = e.PlaybackSpeed + (pitchT - e.PlaybackSpeed) * math.min(1, dt * 2)
+    if not e.IsPlaying then e:Play() end
+end
+
 local function stepShip(ship, dt)
     local prevPivot = ship.pivot
     local ch = player.Character
@@ -1185,7 +1272,7 @@ local function stepShip(ship, dt)
     if ship.pilotHum and (not hum or hum ~= ship.pilotHum or hum.Health <= 0) then
         ship.pilotHum = nil
     end
-    local eDown = UIS:IsKeyDown(Enum.KeyCode.E)
+    local eDown = keyDown(Enum.KeyCode.E)
     local seatPos = (ship.pivot * CFrame.new(0, -2.1, 13.6)).Position
     local nearNow = (hum ~= nil and hrp ~= nil and hum.Health > 0 and (hrp.Position - seatPos).Magnitude < 7.5) == true
 
@@ -1207,7 +1294,7 @@ local function stepShip(ship, dt)
         and lp.Y > liftTop + 0.6 and lp.Y < liftTop + 6.0
 
     -- P: autopilot on/off (from the pilot seat, or anywhere inside the ship)
-    if UIS:IsKeyDown(Enum.KeyCode.P) then
+    if keyDown(Enum.KeyCode.P) then
         if not ship.autoLatch then
             ship.autoLatch = true
             if (ship.state == "pilot" or ship.state == "landed" or ship.state == "hover")
@@ -1220,7 +1307,7 @@ local function stepShip(ship, dt)
     end
 
     -- G: change autopilot mode (circle, straight line, figure 8, patrol)
-    if UIS:IsKeyDown(Enum.KeyCode.G) then
+    if keyDown(Enum.KeyCode.G) then
         if not ship.modeLatch then
             ship.modeLatch = true
             if (ship.state == "pilot" or ship.state == "landed" or ship.state == "hover")
@@ -1322,11 +1409,41 @@ local function stepShip(ship, dt)
         if onLift and hrp and ship.pilotHum == nil and ship.state ~= "pilot" then
             hrp.CFrame = hrp.CFrame + ship.pivot:VectorToWorldSpace(Vector3.new(0, moved, 0))
         end
-        if lift.y == lift.target and onLift and ship.pilotHum == nil
-            and (ship.state == "landed" or ship.state == "hover") then
-            setStatus(lift.y == 1 and "Roof — step off, press E on the pad to go down"
-                or "Cabin — press E on the pad to go up to the roof")
+        if lift.y == lift.target then
+            if ship.audio then ship.audio.liftDing:Play() end
+            if onLift and ship.pilotHum == nil and (ship.state == "landed" or ship.state == "hover") then
+                setStatus(lift.y == 1 and "Roof — step off, press E on the pad to go down"
+                    or "Cabin — press E on the pad to go up to the roof")
+            end
         end
+    end
+    -- lift motor sound while the pad moves
+    local liftMotor = ship.audio and ship.audio.liftMotor
+    if liftMotor then
+        if lift.y ~= lift.target then
+            if not liftMotor.IsPlaying then
+                liftMotor.PlaybackSpeed = lift.target == 1 and 1.05 or 0.8
+                liftMotor:Play()
+            end
+        elseif liftMotor.IsPlaying then
+            liftMotor:Stop()
+        end
+    end
+
+    -- gentle hover bob when the ship has no speed (hovering, or piloting with no thrust)
+    ship.bobT = ship.bobT + dt
+    local bobWant = false
+    if ship.state == "hover" then
+        bobWant = math.abs(ship.speed or 0) < 2
+    elseif ship.state == "pilot" then
+        bobWant = math.abs(ship.speed or 0) < 2 and (ship.pilotLift or 0) == 0
+    end
+    local bobTarget = bobWant and math.sin(ship.bobT * BOB_SPEED) * BOB_AMP or 0
+    local newBobY = ship.bobY + (bobTarget - ship.bobY) * math.min(1, dt * 2.5)
+    local bobDelta = newBobY - ship.bobY
+    ship.bobY = newBobY
+    if math.abs(bobDelta) > 1e-4 then
+        applyPivot(ship, ship.pivot + Vector3.new(0, bobDelta, 0))
     end
 
     local tgt = ship.doorTarget * G.rampAngle
@@ -1346,6 +1463,7 @@ local function stepShip(ship, dt)
 
     local canEnter = nearNow and (ship.state == "landed" or ship.state == "hover")
     updateSeatGlow(ship, canEnter)
+    updateShipAudio(ship, dt)
 end
 
 -- ===========================================================================
@@ -1360,7 +1478,10 @@ local function destroyAll()
     end
     if hud and hud.gui then hud.gui:Destroy() end
     hud = nil
-    if radioRef and radioRef.tool then radioRef.tool:Destroy() end
+    if radioRef then
+        for _, s in ipairs(radioRef.sounds or {}) do s:Destroy() end
+        if radioRef.tool then radioRef.tool:Destroy() end
+    end
     radioRef = nil
     local oldHud = player.PlayerGui:FindFirstChild("AirshipHUD")
     if oldHud then oldHud:Destroy() end
@@ -1385,6 +1506,7 @@ else
 end
 
 conn = RunService.Heartbeat:Connect(function(dt)
+    updateRadioAudio()
     local ship = shipRef
     if not ship or not ship.model or not ship.model.Parent then return end
     stepShip(ship, dt)
