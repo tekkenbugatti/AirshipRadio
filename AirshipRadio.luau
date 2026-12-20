@@ -8,6 +8,7 @@
 -- E near the rear door opens/closes the ramp (also in the air). R near the door grabs/lets go of the rope.
 -- On the rope: W reels in, S reels out.
 -- Stand on the lift pad in the middle of the cabin and press E to ride up to the roof.
+-- Taking damage inside the ship adds 150 to the airship speed.
 -- LMB with the radio recalls the ship.
 --
 local Players = game:GetService("Players")
@@ -50,6 +51,7 @@ local PILOT_YAW_RATE = 0.9
 local PILOT_MAX_SPD  = 50
 local PILOT_LIFT_SPD = 16
 local AUTO_SPEED     = 50    -- autopilot circle speed (studs/s)
+local DAMAGE_BOOST   = 150   -- extra speed when you take damage inside the ship
 local LIFT_SPEED     = 6.5   -- elevator travel speed (studs/s)
 local BOB_AMP        = 0.4   -- hover bob height (studs)
 local BOB_SPEED      = 1.5   -- hover bob rate (radians/s)
@@ -691,6 +693,8 @@ local function buildShip()
         roll = 0,
         pitch = 0,
         speed = 0,
+        damageBoost = 0,
+        toolCollideSaved = {},
         uiAcc = 0,
         spaceLatch = false,
         landCF = CFrame.new(),
@@ -1389,7 +1393,7 @@ local function updateAutoFlight(ship, dt)
     end
     local turn = math.clamp(wrapAngle(targetYaw - ship.yaw), -maxRate * dt, maxRate * dt)
     ship.yaw = ship.yaw + turn
-    ship.speed = ship.speed + (AUTO_SPEED - ship.speed) * math.min(1, dt * 1.2)
+    ship.speed = ship.speed + ((AUTO_SPEED + (ship.damageBoost or 0)) - ship.speed) * math.min(1, dt * 1.2)
     local fwd = Vector3.new(math.sin(ship.yaw), 0, math.cos(ship.yaw))
     local yStep = math.clamp(ship.autoAlt - pos.Y, -12 * dt, 12 * dt)
     local newPos = Vector3.new(pos.X, pos.Y + yStep, pos.Z) + fwd * ship.speed * dt
@@ -1445,7 +1449,15 @@ local function updatePilot(ship, dt)
         local thrInput  = (keyDown(Enum.KeyCode.W) and 1 or 0) - (keyDown(Enum.KeyCode.S) and 1 or 0)
         local liftInput = (keyDown(Enum.KeyCode.Q) and 1 or 0) - (keyDown(Enum.KeyCode.E) and 1 or 0)
         ship.yaw = ship.yaw + yawInput * PILOT_YAW_RATE * dt
-        local targetSpeed = thrInput > 0 and PILOT_MAX_SPD or (thrInput < 0 and -12 or 0)
+        local boost = ship.damageBoost or 0
+        local targetSpeed
+        if thrInput > 0 then
+            targetSpeed = PILOT_MAX_SPD + boost
+        elseif thrInput < 0 then
+            targetSpeed = -12
+        else
+            targetSpeed = boost
+        end
         ship.speed = ship.speed + (targetSpeed - ship.speed) * math.min(1, dt * 1.6)
         local fwd = Vector3.new(math.sin(ship.yaw), 0, math.cos(ship.yaw))
         ship.pilotLift = liftInput
@@ -1503,6 +1515,36 @@ local function leavePilotSeat(ship)
 end
 
 -- engine sound follows the ship speed; quiet when landed
+local function updateHeldToolCollision(ship, ch, carried)
+    local saved = ship.toolCollideSaved
+    if not saved then saved = {}; ship.toolCollideSaved = saved end
+    if not carried or not ch then
+        for part, orig in pairs(saved) do
+            if part and part.Parent then part.CanCollide = orig end
+        end
+        ship.toolCollideSaved = {}
+        return
+    end
+    -- restore tools that are no longer held
+    for part, orig in pairs(saved) do
+        if not (part and part.Parent and part:IsDescendantOf(ch)) then
+            if part and part.Parent then part.CanCollide = orig end
+            saved[part] = nil
+        end
+    end
+    -- held tools must not push the player through the moving ship
+    for _, t in ipairs(ch:GetChildren()) do
+        if t:IsA("Tool") then
+            for _, p in ipairs(t:GetDescendants()) do
+                if p:IsA("BasePart") and p.CanCollide then
+                    if saved[p] == nil then saved[p] = p.CanCollide end
+                    p.CanCollide = false
+                end
+            end
+        end
+    end
+end
+
 local function updateShipAudio(ship, dt)
     local au = ship.audio
     if not au then return end
@@ -1541,6 +1583,10 @@ local function stepShip(ship, dt)
             if hit.Instance.Name == "Ramp" then
                 onRamp = true
             end
+        elseif lp and lp.X > -10.5 and lp.X < 10.5 and lp.Z > -34.5 and lp.Z < 30.5
+            and lp.Y > -2.8 and lp.Y < 16 then
+            -- fallback: inside the hull space when the floor ray misses (held items, non-colliding parts)
+            aboard = true
         end
     end
 
@@ -1820,9 +1866,21 @@ local function stepShip(ship, dt)
     end
 
     -- carry a passenger who is not in a seat along with the moving ship (move, turn, roll and bob)
-    if aboard and hrp and ship.pilotHum == nil and ship.state ~= "pilot" and not ship.ropeAttached then
+    local carried = aboard and hrp and ship.pilotHum == nil and ship.state ~= "pilot" and not ship.ropeAttached
+    updateHeldToolCollision(ship, ch, carried == true)
+    if carried then
         local delta = ship.pivot * prevPivot:Inverse()
-        hrp.CFrame = delta * hrp.CFrame
+        if ch and ch:IsA("Model") then
+            -- move the whole character, including held tools and accessories, so they do not lag or glitch
+            ch:PivotTo(delta * ch:GetPivot())
+        else
+            hrp.CFrame = delta * hrp.CFrame
+        end
+        -- stop idle passengers from sliding off because of inertia or held item forces
+        if hum and hum.MoveDirection.Magnitude < 0.05 and hum.FloorMaterial ~= Enum.Material.Air then
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end
     end
 
     local canEnter = nearNow and (ship.state == "landed" or ship.state == "hover")
@@ -1831,9 +1889,61 @@ local function stepShip(ship, dt)
 end
 
 -- ===========================================================================
+-- Damage boost
+-- ===========================================================================
+local healthConn = nil
+local healthHum = nil
+local healthLast = nil
+
+local function isPlayerInsideShip(ship)
+    local ch = player.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+    if not (ship and ship.model and hum and hrp) or ship.ropeAttached then return false end
+    if ship.pilotHum == hum then return true end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { ch }
+    local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -10, 0), params)
+    if hit and hit.Instance:IsDescendantOf(ship.model) then return true end
+    local lp = ship.pivot:PointToObjectSpace(hrp.Position)
+    return lp.X > -10.5 and lp.X < 10.5 and lp.Z > -34.5 and lp.Z < 30.5
+        and lp.Y > -2.8 and lp.Y < 16
+end
+
+local function addDamageBoost(ship)
+    ship.damageBoost = (ship.damageBoost or 0) + DAMAGE_BOOST
+    if ship.state == "pilot" or (ship.state == "hover" and ship.autopilot) then
+        ship.speed = (ship.speed or 0) + DAMAGE_BOOST
+    end
+    setStatus(string.format("Hit taken inside the ship — airship speed +%d (boost +%d)", DAMAGE_BOOST, ship.damageBoost))
+end
+
+local function bindHealthWatch()
+    if healthConn then healthConn:Disconnect(); healthConn = nil end
+    local ch = player.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    healthHum = hum
+    healthLast = hum and hum.Health or nil
+    if not hum then return end
+    healthConn = hum.HealthChanged:Connect(function(newHealth)
+        local prev = healthLast
+        healthLast = newHealth
+        local ship = shipRef
+        if prev == nil or newHealth >= prev then return end
+        if ship and ship.model and healthHum and healthHum.Parent and isPlayerInsideShip(ship) then
+            addDamageBoost(ship)
+        end
+    end)
+end
+
+-- ===========================================================================
 -- Teardown + startup
 -- ===========================================================================
 local function destroyAll()
+    if healthConn then healthConn:Disconnect(); healthConn = nil end
+    healthHum = nil
+    healthLast = nil
     unbindPilotCam()
     if conn then conn:Disconnect(); conn = nil end
     if shipRef and shipRef.ropeAttached then
@@ -1842,6 +1952,12 @@ local function destroyAll()
         if hum then pcall(function() hum.PlatformStand = false end) end
     end
     if shipRef then
+        if shipRef.toolCollideSaved then
+            for part, orig in pairs(shipRef.toolCollideSaved) do
+                if part and part.Parent then part.CanCollide = orig end
+            end
+            shipRef.toolCollideSaved = {}
+        end
         if shipRef.model then shipRef.model:Destroy() end
         shipRef = nil
     end
@@ -1889,6 +2005,7 @@ getgenv().__KESTREL = {
 }
 
 buildHud()
+bindHealthWatch()
 if player:FindFirstChildOfClass("Backpack") or player.Character then
     giveRadio()
 else
@@ -1910,6 +2027,7 @@ end)
 player.CharacterAdded:Connect(function(ch)
     task.wait(0.8)
     if player.Character == ch then
+        bindHealthWatch()
         giveRadio()
         if not shipRef then
             setStatus("Standby — equip the Airship Radio and press LMB")
